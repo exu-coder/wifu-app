@@ -41,7 +41,7 @@ jobs:
           decode("assets/avatar.webp.b64", "server/web/avatar.webp", b"RIFF")
           if Path("server/web/avatar.webp").read_bytes()[8:12] != b"WEBP":
               raise SystemExit("Avatar asset is not a WebP image")
-          icon = decode("assets/icon.png.b64", "android/app/src/main/res/mipmap-mdpi/ic_launcher.png", b"\\x89PNG\\r\\n\\x1a\\n")
+          icon = decode("assets/icon.png.b64", "android/app/src/main/res/mipmap-mdpi/ic_launcher.png", bytes([137, 80, 78, 71, 13, 10, 26, 10]))
           PY
 
       - name: Set up Java
