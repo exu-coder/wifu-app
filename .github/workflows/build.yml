@@ -24,17 +24,26 @@ jobs:
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android packages
         run: |
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.0.13004108"
-          yes | sdkmanager --licenses || true
-          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/28.0.13004108" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=${ANDROID_SDK_ROOT}/ndk/28.0.13004108" >> "$GITHUB_ENV"
+          set -euxo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          # Find any sdkmanager shipped with cmdline-tools on this runner
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK/cmdline-tools" -name sdkmanager -type f | sort | tail -n1 || true)
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found"; find "$SDK" -maxdepth 3 -name sdkmanager -o -maxdepth 3 -name sdkmanager.bat || true; exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.0.13004108"
+          NDK_DIR=$(find "$SDK/ndk" -maxdepth 1 -mindepth 1 -type d | sort | tail -n1)
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+          test -f "$NDK_DIR/build/cmake/android.toolchain.cmake"
 
       - name: Install build tools
         run: |
+          set -euxo pipefail
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build libclang-dev pkg-config zip unzip python3
 
@@ -54,6 +63,7 @@ jobs:
 
       - name: Download voice models
         run: |
+          set -euxo pipefail
           mkdir -p android/app/src/main/assets/models
           curl -fL --retry 4 --retry-delay 5 -o android/app/src/main/assets/models/amy.onnx \
             'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx'
@@ -64,6 +74,7 @@ jobs:
 
       - name: Prepare espeak-ng data
         run: |
+          set -euxo pipefail
           cd server
           cargo fetch
           ESPEAK_DIR=$(find "$HOME/.cargo/registry/src" -maxdepth 2 -type d -name 'espeak-rs-sys-*' | sort | tail -n1)
@@ -75,6 +86,7 @@ jobs:
 
       - name: Download ONNX Runtime Android (static)
         run: |
+          set -euxo pipefail
           mkdir -p /tmp/ort/lib
           curl -fL --retry 4 --retry-delay 5 -o /tmp/ort/ort.tar.lzma2 \
             'https://cdn.pyke.io/0/pyke:ort-rs/ms@1.24.2/aarch64-linux-android.tar.lzma2'
@@ -98,6 +110,7 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL: "4"
           RUST_BACKTRACE: "1"
         run: |
+          set -euxo pipefail
           NDK="${ANDROID_NDK_HOME}"
           TOOLCHAIN="$NDK/build/cmake/android.toolchain.cmake"
           test -f "$TOOLCHAIN"
@@ -115,6 +128,7 @@ jobs:
 
       - name: Copy libc++_shared.so
         run: |
+          set -euxo pipefail
           NDK="${ANDROID_NDK_HOME}"
           SRC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
           test -f "$SRC"
@@ -124,6 +138,7 @@ jobs:
       - name: Generate signing keystore
         working-directory: android
         run: |
+          set -euxo pipefail
           keytool -genkeypair -v -keystore wifu-release.jks -alias wifu -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass wifu-pass -keypass wifu-pass -dname "CN=Wifu, OU=Personal, O=Wifu, L=Mobile, ST=Mobile, C=US"
 
@@ -134,7 +149,9 @@ jobs:
           WIFU_STORE_PASSWORD: wifu-pass
           WIFU_KEY_ALIAS: wifu
           WIFU_KEY_PASSWORD: wifu-pass
-        run: gradle --no-daemon :app:assembleRelease
+        run: |
+          set -euxo pipefail
+          gradle --no-daemon :app:assembleRelease
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
