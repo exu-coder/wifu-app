@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="wifu_bg">#0a0a12</color>
+    <color name="wifu_text">#ffffff</color>
+    <color name="wifu_muted">#b8c0d8</color>
+    <color name="wifu_accent">#ff4d6d</color>
+</resources>
