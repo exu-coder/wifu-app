@@ -25,8 +25,10 @@ pub fn start(
     dir: PathBuf,
     token: String,
 ) -> Result<u16, Box<dyn std::error::Error + Send + Sync>> {
-    // espeak-rs looks this up on the first phonemisation call.
-    std::env::set_var("PIPER_ESPEAKNG_DATA_DIRECTORY", &dir);
+    // espeak-rs expects the directory containing phontab and the other
+    // unpacked espeak-ng-data files, not the app's files directory itself.
+    let espeak_data = dir.join("espeak-ng-data");
+    std::env::set_var("PIPER_ESPEAKNG_DATA_DIRECTORY", &espeak_data);
 
     // A stable port keeps the WebView origin stable, which is what lets
     // localStorage (chat history, API key) survive an app restart.
