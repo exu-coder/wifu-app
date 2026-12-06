@@ -1,4 +1,34 @@
-use std::io::Cursor;
+use std::io::{self, Cursor, Seek, SeekFrom, Write};
+use std::sync::{Arc, Mutex};
+
+/// A seekable cursor whose contents remain accessible after WavWriter is finalized.
+#[derive(Clone)]
+struct SharedCursor(Arc<Mutex<Cursor<Vec<u8>>>>);
+
+impl Write for SharedCursor {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "audio buffer lock poisoned"))?
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "audio buffer lock poisoned"))?
+            .flush()
+    }
+}
+
+impl Seek for SharedCursor {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0
+            .lock()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "audio buffer lock poisoned"))?
+            .seek(pos)
+    }
+}
 
 /// Decode a WAV file into 16 kHz mono f32 samples.
 pub fn decode_wav_16k_mono(bytes: &[u8]) -> Result<Vec<f32>, String> {
@@ -65,9 +95,11 @@ pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> 
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let cursor = Cursor::new(Vec::new());
-    let mut writer = hound::WavWriter::new(cursor, spec)
+
+    let shared = Arc::new(Mutex::new(Cursor::new(Vec::new())));
+    let mut writer = hound::WavWriter::new(SharedCursor(shared.clone()), spec)
         .map_err(|_| "could not create the audio file".to_string())?;
+
     for &sample in samples {
         let clamped = sample.clamp(-1.0, 1.0);
         let value = (clamped * 32767.0) as i16;
@@ -75,10 +107,17 @@ pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> 
             .write_sample(value)
             .map_err(|_| "could not write the audio file".to_string())?;
     }
-    let cursor = writer
-        .into_inner()
+
+    // hound finalizes the WAV header here. Its WavWriter API does not expose
+    // into_inner(), so the shared cursor lets us retrieve the finalized bytes.
+    writer
+        .finalize()
         .map_err(|_| "could not finish the audio file".to_string())?;
-    Ok(cursor.into_inner())
+
+    let cursor = shared
+        .lock()
+        .map_err(|_| "could not finish the audio file".to_string())?;
+    Ok(cursor.get_ref().clone())
 }
 
 fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
@@ -97,4 +136,25 @@ fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
         out.push(a + (b - a) * fraction);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_wav_16k_mono, encode_wav};
+
+    #[test]
+    fn encoded_wav_has_finalized_header_and_decodes() {
+        let samples = [-0.75, -0.25, 0.0, 0.25, 0.75];
+        let bytes = encode_wav(&samples, 16_000).expect("WAV encoding should succeed");
+
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+
+        let decoded =
+            decode_wav_16k_mono(&bytes).expect("the encoded WAV should be readable");
+        assert_eq!(decoded.len(), samples.len());
+        for (actual, expected) in decoded.iter().zip(samples) {
+            assert!((actual - expected).abs() < 0.001);
+        }
+    }
 }
