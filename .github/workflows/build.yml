@@ -137,62 +137,6 @@ jobs:
             -o android/app/src/main/assets/models/ggml-tiny-q5_1.bin \
             'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin'
 
-      - name: Prepare espeak-ng data
-        run: |
-          set -euxo pipefail
-
-          cargo fetch --manifest-path \
-            "$GITHUB_WORKSPACE/server/Cargo.toml"
-
-          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
-
-          ESPEAK_DIR="$(
-            find "$CARGO_HOME_DIR/registry/src" \
-              -type d \
-              -name 'espeak-rs-sys-*' \
-              2>/dev/null |
-            sort |
-            tail -n1
-          )"
-
-          echo "espeak-rs-sys directory: $ESPEAK_DIR"
-
-          if [ -z "$ESPEAK_DIR" ]; then
-            echo "espeak-rs-sys package not found in $CARGO_HOME_DIR"
-            find "$CARGO_HOME_DIR" -type f -o -type d 2>/dev/null |
-              grep 'espeak-rs-sys' ||
-              true
-            exit 1
-          fi
-
-          SRC_DATA="$ESPEAK_DIR/espeak-ng/espeak-ng-data"
-
-          if [ ! -d "$SRC_DATA" ]; then
-            echo "Missing espeak-ng data: $SRC_DATA"
-            find "$ESPEAK_DIR" -maxdepth 3 -type d |
-              sort |
-              head -100
-            exit 1
-          fi
-
-          rm -rf /tmp/wifu-espeak
-          mkdir -p \
-            /tmp/wifu-espeak/stage \
-            "$GITHUB_WORKSPACE/android/app/src/main/assets"
-
-          cp -R "$SRC_DATA" \
-            /tmp/wifu-espeak/stage/espeak-ng-data
-
-          (
-            cd /tmp/wifu-espeak/stage
-            zip -qr \
-              "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip" \
-              espeak-ng-data
-          )
-
-          ls -lh \
-            "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip"
-
       - name: Download ONNX Runtime Android (static)
         run: |
           set -euxo pipefail
@@ -284,6 +228,86 @@ jobs:
             -o ../android/app/src/main/jniLibs \
             build --release
 
+      - name: Build and package complete eSpeak NG runtime data
+        run: |
+          set -euxo pipefail
+
+          TARGET_DIR="$GITHUB_WORKSPACE/server/target"
+          ESPEAK_SRC="$(find "$TARGET_DIR" -type f \
+            -path '*/build/espeak-rs-sys-*/out/espeak-ng/CMakeLists.txt' \
+            -print | sort | tail -n1 | sed 's#/CMakeLists.txt$##')"
+
+          if [ -z "$ESPEAK_SRC" ] || [ ! -f "$ESPEAK_SRC/CMakeLists.txt" ]; then
+            echo "The vendored eSpeak NG source copied by espeak-rs-sys was not found."
+            find "$TARGET_DIR" -type f -name CMakeLists.txt -path '*espeak-rs-sys*' -print
+            exit 1
+          fi
+
+          # espeak-rs-sys cross-compiles the native library for Android.
+          # eSpeak's data.cmake deliberately skips phoneme/dictionary generation
+          # when cross-compiling without a NativeBuild executable. Build the
+          # same vendored source natively on the runner to generate portable
+          # runtime tables and dictionaries for the APK.
+          NATIVE_BUILD="/tmp/wifu-espeak-native"
+          cmake -S "$ESPEAK_SRC" -B "$NATIVE_BUILD" \
+            -DENABLE_TESTS=OFF \
+            -DCOMPILE_INTONATIONS=ON \
+            -DBUILD_SHARED_LIBS=OFF
+
+          cmake --build "$NATIVE_BUILD" --target data --parallel 4
+
+          ESPEAK_DATA="$NATIVE_BUILD/espeak-ng-data"
+          test -d "$ESPEAK_DATA"
+
+          for required in phontab phondata phonindex intonations en_dict; do
+            if [ ! -s "$ESPEAK_DATA/$required" ]; then
+              echo "Generated eSpeak runtime data is missing: $required"
+              find "$ESPEAK_DATA" -maxdepth 3 -type f -print | sort | head -200
+              exit 1
+            fi
+          done
+          test -d "$ESPEAK_DATA/lang"
+          test -d "$ESPEAK_DATA/voices"
+          test -d "$ESPEAK_DATA/voices/!v"
+
+          STAGE="/tmp/wifu-espeak/stage"
+          rm -rf /tmp/wifu-espeak
+          mkdir -p "$STAGE" "$GITHUB_WORKSPACE/android/app/src/main/assets"
+          cp -a "$ESPEAK_DATA" "$STAGE/espeak-ng-data"
+
+          OUTPUT="$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip"
+          rm -f "$OUTPUT"
+          (
+            cd "$STAGE"
+            zip -qr "$OUTPUT" espeak-ng-data
+          )
+
+          python3 - "$OUTPUT" <<'PY'
+          import sys
+          import zipfile
+
+          archive_path = sys.argv[1]
+          required = {
+              "espeak-ng-data/phontab",
+              "espeak-ng-data/phondata",
+              "espeak-ng-data/phonindex",
+              "espeak-ng-data/intonations",
+              "espeak-ng-data/en_dict",
+              "espeak-ng-data/voices/!v/en-us",
+          }
+          with zipfile.ZipFile(archive_path) as archive:
+              names = set(archive.namelist())
+              missing = required - names
+              if missing:
+                  raise SystemExit(f"Voice archive is incomplete: {sorted(missing)}")
+              for name in required:
+                  if archive.getinfo(name).file_size <= 0:
+                      raise SystemExit(f"Voice archive entry is empty: {name}")
+              print(f"Validated {len(names)} entries in {archive_path}")
+          PY
+
+          ls -lh "$OUTPUT"
+
       - name: Copy libc++_shared.so
         run: |
           set -euxo pipefail
@@ -321,6 +345,43 @@ jobs:
         run: |
           set -euxo pipefail
           gradle --no-daemon :app:assembleRelease
+
+      - name: Verify release APK
+        run: |
+          set -euxo pipefail
+          APK="$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+
+          python3 - "$APK" <<'PY'
+          import io
+          import sys
+          import zipfile
+
+          apk_path = sys.argv[1]
+          with zipfile.ZipFile(apk_path) as apk:
+              required = {
+                  "assets/espeak-ng-data.zip",
+                  "assets/models/amy.onnx",
+                  "assets/models/amy.onnx.json",
+                  "assets/models/ggml-tiny-q5_1.bin",
+                  "lib/arm64-v8a/libwifu_backend.so",
+              }
+              missing = required - set(apk.namelist())
+              if missing:
+                  raise SystemExit(f"APK is missing required runtime files: {sorted(missing)}")
+
+              with zipfile.ZipFile(io.BytesIO(apk.read("assets/espeak-ng-data.zip"))) as voice:
+                  voice_required = {
+                      "espeak-ng-data/phontab",
+                      "espeak-ng-data/phondata",
+                      "espeak-ng-data/phonindex",
+                  }
+                  missing_voice = voice_required - set(voice.namelist())
+                  if missing_voice:
+                      raise SystemExit(f"APK contains incomplete eSpeak data: {sorted(missing_voice)}")
+          print(f"Verified APK runtime assets: {apk_path}")
+          PY
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
