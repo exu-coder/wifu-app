@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wifu</string>
+    <string name="preparing">Preparing…</string>
+    <string name="startup_error">Something went wrong</string>
+</resources>
