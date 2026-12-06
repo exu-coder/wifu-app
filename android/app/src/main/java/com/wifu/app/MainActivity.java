@@ -204,8 +204,11 @@ public class MainActivity extends Activity {
                 return false;
             }
         }
+        File voiceVariants = new File(data, "voices/!v");
+        String[] variants = voiceVariants.list();
         return new File(data, "lang").isDirectory()
-                && new File(data, "voices").isDirectory();
+                && variants != null
+                && variants.length > 0;
     }
 
     private void prepareAssets(File files) throws IOException {
@@ -253,9 +256,12 @@ public class MainActivity extends Activity {
                 throw new IOException("Compiled voice data is missing: " + name);
             }
         }
+        File voiceVariants = new File(data, "voices/!v");
+        String[] variants = voiceVariants.list();
         if (!new File(data, "lang").isDirectory()
-                || !new File(data, "voices/!v/en-us").isFile()) {
-            throw new IOException("The English language and voice definitions are incomplete.");
+                || variants == null
+                || variants.length == 0) {
+            throw new IOException("The language and voice definitions are incomplete.");
         }
     }
 
