@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self';">
-  <title>Wifu</title>
+  <title>𝐖𝐢𝐟𝐮</title>
   <style>
     /* ===== shared base ===== */
     * {
@@ -952,7 +952,7 @@
           .map(function (m) { return { role: m.role, content: m.content }; });
 
         const controller = new AbortController();
-        const timer = setTimeout(function () { controller.abort(); }, 100000);
+        const timer = setTimeout(function () { controller.abort(); }, 330000);
         let res;
         try {
           res = await api('/api/chat', {
@@ -967,6 +967,11 @@
             }),
             signal: controller.signal
           });
+        } catch (error) {
+          if (error && error.name === 'AbortError') {
+            throw new Error('The model did not finish within 5 minutes. Try again or choose a faster model.');
+          }
+          throw error;
         } finally {
           clearTimeout(timer);
         }
