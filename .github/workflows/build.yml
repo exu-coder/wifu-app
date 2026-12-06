@@ -25,7 +25,7 @@ jobs:
           from pathlib import Path
 
           def decode(source: str, destination: str, signature: bytes) -> bytes:
-              encoded = Path(source).read_text(encoding="ascii").strip()
+              encoded = "".join(Path(source).read_text(encoding="ascii").split())
               data = base64.b64decode(encoded, validate=True)
               if not data.startswith(signature):
                   raise SystemExit(f"Unexpected file format in {source}")
