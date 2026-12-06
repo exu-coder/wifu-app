@@ -293,7 +293,6 @@ jobs:
               "espeak-ng-data/phonindex",
               "espeak-ng-data/intonations",
               "espeak-ng-data/en_dict",
-              "espeak-ng-data/voices/!v/en-us",
           }
           with zipfile.ZipFile(archive_path) as archive:
               names = set(archive.namelist())
@@ -303,6 +302,9 @@ jobs:
               for name in required:
                   if archive.getinfo(name).file_size <= 0:
                       raise SystemExit(f"Voice archive entry is empty: {name}")
+              for prefix in ("espeak-ng-data/lang/", "espeak-ng-data/voices/!v/"):
+                  if not any(name.startswith(prefix) and not name.endswith("/") for name in names):
+                      raise SystemExit(f"Voice archive has no files under {prefix}")
               print(f"Validated {len(names)} entries in {archive_path}")
           PY
 
@@ -372,14 +374,20 @@ jobs:
                   raise SystemExit(f"APK is missing required runtime files: {sorted(missing)}")
 
               with zipfile.ZipFile(io.BytesIO(apk.read("assets/espeak-ng-data.zip"))) as voice:
+                  voice_names = set(voice.namelist())
                   voice_required = {
                       "espeak-ng-data/phontab",
                       "espeak-ng-data/phondata",
                       "espeak-ng-data/phonindex",
+                      "espeak-ng-data/intonations",
+                      "espeak-ng-data/en_dict",
                   }
-                  missing_voice = voice_required - set(voice.namelist())
+                  missing_voice = voice_required - voice_names
                   if missing_voice:
                       raise SystemExit(f"APK contains incomplete eSpeak data: {sorted(missing_voice)}")
+                  for prefix in ("espeak-ng-data/lang/", "espeak-ng-data/voices/!v/"):
+                      if not any(name.startswith(prefix) and not name.endswith("/") for name in voice_names):
+                          raise SystemExit(f"APK voice archive has no files under {prefix}")
           print(f"Verified APK runtime assets: {apk_path}")
           PY
 
