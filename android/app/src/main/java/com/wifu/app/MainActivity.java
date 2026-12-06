@@ -197,7 +197,7 @@ public class MainActivity extends Activity {
         }
 
         File data = new File(files, "espeak-ng-data");
-        String[] required = {"phontab", "phondata", "phonindex"};
+        String[] required = {"phontab", "phondata", "phonindex", "intonations", "en_dict"};
         for (String name : required) {
             File file = new File(data, name);
             if (!file.isFile() || file.length() <= 0) {
@@ -247,15 +247,15 @@ public class MainActivity extends Activity {
             }
         }
         File data = new File(files, "espeak-ng-data");
-        for (String name : new String[]{"phontab", "phondata", "phonindex"}) {
+        for (String name : new String[]{"phontab", "phondata", "phonindex", "intonations", "en_dict"}) {
             File file = new File(data, name);
             if (!file.isFile() || file.length() <= 0) {
                 throw new IOException("Compiled voice data is missing: " + name);
             }
         }
         if (!new File(data, "lang").isDirectory()
-                || !new File(data, "voices").isDirectory()) {
-            throw new IOException("The language and voice definitions are incomplete.");
+                || !new File(data, "voices/!v/en-us").isFile()) {
+            throw new IOException("The English language and voice definitions are incomplete.");
         }
     }
 
