@@ -228,35 +228,47 @@ jobs:
             -o ../android/app/src/main/jniLibs \
             build --release
 
-      - name: Package compiled eSpeak NG voice data
+      - name: Build and package complete eSpeak NG runtime data
         run: |
           set -euxo pipefail
 
-          # eSpeak's CMake build generates the runtime phoneme tables under
-          # the espeak-rs-sys build output. The source tree only contains
-          # language/voice definitions and is NOT a runnable data directory.
           TARGET_DIR="$GITHUB_WORKSPACE/server/target"
-          ESPEAK_DATA="$(find "$TARGET_DIR" \
-            -type d \
-            -path '*/build/espeak-rs-sys-*/out/build/espeak-ng-data' \
-            -print | sort | tail -n1)"
+          ESPEAK_SRC="$(find "$TARGET_DIR" -type f \
+            -path '*/build/espeak-rs-sys-*/out/espeak-ng/CMakeLists.txt' \
+            -print | sort | tail -n1 | sed 's#/CMakeLists.txt$##')"
 
-          if [ -z "$ESPEAK_DATA" ]; then
-            echo "Compiled espeak-ng-data was not produced by espeak-rs-sys."
-            find "$TARGET_DIR" -type d -path '*espeak-rs-sys*' -print | head -100 || true
+          if [ -z "$ESPEAK_SRC" ] || [ ! -f "$ESPEAK_SRC/CMakeLists.txt" ]; then
+            echo "The vendored eSpeak NG source copied by espeak-rs-sys was not found."
+            find "$TARGET_DIR" -type f -name CMakeLists.txt -path '*espeak-rs-sys*' -print
             exit 1
           fi
 
-          echo "Using compiled voice data: $ESPEAK_DATA"
-          for required in phontab phondata phonindex; do
+          # espeak-rs-sys cross-compiles the native library for Android.
+          # eSpeak's data.cmake deliberately skips phoneme/dictionary generation
+          # when cross-compiling without a NativeBuild executable. Build the
+          # same vendored source natively on the runner to generate portable
+          # runtime tables and dictionaries for the APK.
+          NATIVE_BUILD="/tmp/wifu-espeak-native"
+          cmake -S "$ESPEAK_SRC" -B "$NATIVE_BUILD" \
+            -DENABLE_TESTS=OFF \
+            -DCOMPILE_INTONATIONS=ON \
+            -DBUILD_SHARED_LIBS=OFF
+
+          cmake --build "$NATIVE_BUILD" --target data --parallel 4
+
+          ESPEAK_DATA="$NATIVE_BUILD/espeak-ng-data"
+          test -d "$ESPEAK_DATA"
+
+          for required in phontab phondata phonindex intonations en_dict; do
             if [ ! -s "$ESPEAK_DATA/$required" ]; then
-              echo "Required compiled eSpeak data file is missing: $required"
-              find "$ESPEAK_DATA" -maxdepth 2 -type f -print | sort | head -100
+              echo "Generated eSpeak runtime data is missing: $required"
+              find "$ESPEAK_DATA" -maxdepth 3 -type f -print | sort | head -200
               exit 1
             fi
           done
           test -d "$ESPEAK_DATA/lang"
           test -d "$ESPEAK_DATA/voices"
+          test -d "$ESPEAK_DATA/voices/!v"
 
           STAGE="/tmp/wifu-espeak/stage"
           rm -rf /tmp/wifu-espeak
@@ -279,6 +291,9 @@ jobs:
               "espeak-ng-data/phontab",
               "espeak-ng-data/phondata",
               "espeak-ng-data/phonindex",
+              "espeak-ng-data/intonations",
+              "espeak-ng-data/en_dict",
+              "espeak-ng-data/voices/!v/en-us",
           }
           with zipfile.ZipFile(archive_path) as archive:
               names = set(archive.namelist())
@@ -286,8 +301,7 @@ jobs:
               if missing:
                   raise SystemExit(f"Voice archive is incomplete: {sorted(missing)}")
               for name in required:
-                  info = archive.getinfo(name)
-                  if info.file_size <= 0:
+                  if archive.getinfo(name).file_size <= 0:
                       raise SystemExit(f"Voice archive entry is empty: {name}")
               print(f"Validated {len(names)} entries in {archive_path}")
           PY
