@@ -1,30 +1,143 @@
-name: Build APK
+name: Build Wifu APK
 
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 90
 
-      - uses: actions/setup-java@v4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-          cache: gradle
+          java-version: "21"
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Install Android packages
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.0.13004108"
+          yes | sdkmanager --licenses || true
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/28.0.13004108" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${ANDROID_SDK_ROOT}/ndk/28.0.13004108" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev pkg-config zip unzip python3
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          name: wifu-app-debug
-          path: app/build/outputs/apk/debug/*.apk
+          toolchain: "1.88.0"
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk@3.5.4 --locked
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Download voice models
+        run: |
+          mkdir -p android/app/src/main/assets/models
+          curl -fL --retry 4 --retry-delay 5 -o android/app/src/main/assets/models/amy.onnx \
+            'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx'
+          curl -fL --retry 4 --retry-delay 5 -o android/app/src/main/assets/models/amy.onnx.json \
+            'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json'
+          curl -fL --retry 4 --retry-delay 5 -o android/app/src/main/assets/models/ggml-tiny-q5_1.bin \
+            'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin'
+
+      - name: Prepare espeak-ng data
+        run: |
+          cd server
+          cargo fetch
+          ESPEAK_DIR=$(find "$HOME/.cargo/registry/src" -maxdepth 2 -type d -name 'espeak-rs-sys-*' | sort | tail -n1)
+          test -d "$ESPEAK_DIR/espeak-ng/espeak-ng-data"
+          mkdir -p /tmp/wifu-espeak/stage
+          cp -R "$ESPEAK_DIR/espeak-ng/espeak-ng-data" /tmp/wifu-espeak/stage/espeak-ng-data
+          cd /tmp/wifu-espeak/stage
+          zip -qr "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip" espeak-ng-data
+
+      - name: Download ONNX Runtime Android (static)
+        run: |
+          mkdir -p /tmp/ort/lib
+          curl -fL --retry 4 --retry-delay 5 -o /tmp/ort/ort.tar.lzma2 \
+            'https://cdn.pyke.io/0/pyke:ort-rs/ms@1.24.2/aarch64-linux-android.tar.lzma2'
+          python3 - <<'PY'
+          import lzma, tarfile, io, pathlib
+          data = pathlib.Path('/tmp/ort/ort.tar.lzma2').read_bytes()
+          d = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 26}])
+          out = d.decompress(data)
+          t = tarfile.open(fileobj=io.BytesIO(out))
+          for m in t.getmembers():
+              if m.name.endswith('libonnxruntime.a'):
+                  with open('/tmp/ort/lib/libonnxruntime.a', 'wb') as f:
+                      f.write(t.extractfile(m).read())
+                  print('extracted', m.name, m.size)
+          PY
+
+      - name: Build Rust backend (Android arm64)
+        working-directory: server
+        env:
+          ORT_LIB_LOCATION: /tmp/ort/lib
+          CMAKE_BUILD_PARALLEL_LEVEL: "4"
+          RUST_BACKTRACE: "1"
+        run: |
+          NDK="${ANDROID_NDK_HOME}"
+          TOOLCHAIN="$NDK/build/cmake/android.toolchain.cmake"
+          test -f "$TOOLCHAIN"
+          SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          export CMAKE_TOOLCHAIN_FILE="$TOOLCHAIN"
+          export ANDROID_ABI=arm64-v8a
+          export ANDROID_PLATFORM=android-26
+          export ANDROID_NDK_ROOT="$NDK"
+          export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$SYSROOT --target=aarch64-linux-android26 -I$SYSROOT/usr/include -I$SYSROOT/usr/include/aarch64-linux-android"
+          export CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo ndk --target arm64-v8a --platform 26 -o ../android/app/src/main/jniLibs build --release
+
+      - name: Copy libc++_shared.so
+        run: |
+          NDK="${ANDROID_NDK_HOME}"
+          SRC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+          test -f "$SRC"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp "$SRC" android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Generate signing keystore
+        working-directory: android
+        run: |
+          keytool -genkeypair -v -keystore wifu-release.jks -alias wifu -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass wifu-pass -keypass wifu-pass -dname "CN=Wifu, OU=Personal, O=Wifu, L=Mobile, ST=Mobile, C=US"
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          WIFU_KEYSTORE: ${{ github.workspace }}/android/wifu-release.jks
+          WIFU_STORE_PASSWORD: wifu-pass
+          WIFU_KEY_ALIAS: wifu
+          WIFU_KEY_PASSWORD: wifu-pass
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wifu-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
