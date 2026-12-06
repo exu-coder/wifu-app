@@ -332,6 +332,43 @@ jobs:
           set -euxo pipefail
           gradle --no-daemon :app:assembleRelease
 
+      - name: Verify release APK
+        run: |
+          set -euxo pipefail
+          APK="$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+
+          python3 - "$APK" <<'PY'
+          import io
+          import sys
+          import zipfile
+
+          apk_path = sys.argv[1]
+          with zipfile.ZipFile(apk_path) as apk:
+              required = {
+                  "assets/espeak-ng-data.zip",
+                  "assets/models/amy.onnx",
+                  "assets/models/amy.onnx.json",
+                  "assets/models/ggml-tiny-q5_1.bin",
+                  "lib/arm64-v8a/libwifu_backend.so",
+              }
+              missing = required - set(apk.namelist())
+              if missing:
+                  raise SystemExit(f"APK is missing required runtime files: {sorted(missing)}")
+
+              with zipfile.ZipFile(io.BytesIO(apk.read("assets/espeak-ng-data.zip"))) as voice:
+                  voice_required = {
+                      "espeak-ng-data/phontab",
+                      "espeak-ng-data/phondata",
+                      "espeak-ng-data/phonindex",
+                  }
+                  missing_voice = voice_required - set(voice.namelist())
+                  if missing_voice:
+                      raise SystemExit(f"APK contains incomplete eSpeak data: {sorted(missing_voice)}")
+          print(f"Verified APK runtime assets: {apk_path}")
+          PY
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
