@@ -22,17 +22,29 @@
         android:orientation="vertical"
         android:padding="32dp">
 
-        <ImageView
+        <FrameLayout
             android:layout_width="112dp"
             android:layout_height="112dp"
-            android:contentDescription="@string/app_name"
-            android:src="@mipmap/ic_launcher" />
+            android:background="@drawable/splash_icon_tile"
+            android:clipToOutline="true"
+            android:padding="7dp">
+
+            <ImageView
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@drawable/splash_icon_circle"
+                android:clipToOutline="true"
+                android:contentDescription="@string/app_name"
+                android:scaleType="centerCrop"
+                android:src="@mipmap/ic_launcher" />
+        </FrameLayout>
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:letterSpacing="0.08"
+            android:fontFamily="serif"
+            android:letterSpacing="0.04"
             android:text="@string/app_name"
             android:textColor="@color/wifu_text"
             android:textSize="28sp"
@@ -43,10 +55,12 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:fontFamily="serif"
             android:gravity="center"
             android:text="@string/preparing"
             android:textColor="@color/wifu_muted"
-            android:textSize="14sp" />
+            android:textSize="14sp"
+            android:textStyle="bold" />
 
         <ProgressBar
             android:id="@+id/splashProgress"
