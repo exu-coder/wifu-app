@@ -238,7 +238,7 @@ jobs:
           TARGET_DIR="$GITHUB_WORKSPACE/server/target"
           ESPEAK_DATA="$(find "$TARGET_DIR" \
             -type d \
-            -path '*/build/espeak-rs-sys-*/out/share/espeak-ng-data' \
+            -path '*/build/espeak-rs-sys-*/out/build/espeak-ng-data' \
             -print | sort | tail -n1)"
 
           if [ -z "$ESPEAK_DATA" ]; then
