@@ -75,14 +75,22 @@ jobs:
       - name: Prepare espeak-ng data
         run: |
           set -euxo pipefail
-          cd server
-          cargo fetch
-          ESPEAK_DIR=$(find "$HOME/.cargo/registry/src" -maxdepth 2 -type d -name 'espeak-rs-sys-*' | sort | tail -n1)
-          test -d "$ESPEAK_DIR/espeak-ng/espeak-ng-data"
-          mkdir -p /tmp/wifu-espeak/stage
-          cp -R "$ESPEAK_DIR/espeak-ng/espeak-ng-data" /tmp/wifu-espeak/stage/espeak-ng-data
-          cd /tmp/wifu-espeak/stage
-          zip -qr "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip" espeak-ng-data
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          cargo fetch --manifest-path "$GITHUB_WORKSPACE/server/Cargo.toml"
+          ESPEAK_DIR=$(find "$CARGO_HOME_DIR/registry/src" -maxdepth 2 -type d -name 'espeak-rs-sys-*' | sort | tail -n1 || true)
+          echo "ESPEAK_DIR=$ESPEAK_DIR"
+          if [ -z "$ESPEAK_DIR" ]; then
+            echo "espeak-rs-sys not found; registry contents:"
+            find "$CARGO_HOME_DIR/registry/src" -maxdepth 2 -type d | head -50 || true
+            exit 1
+          fi
+          SRC_DATA="$ESPEAK_DIR/espeak-ng/espeak-ng-data"
+          test -d "$SRC_DATA"
+          STAGE=/tmp/wifu-espeak/stage
+          rm -rf "$STAGE"; mkdir -p "$STAGE" "$GITHUB_WORKSPACE/android/app/src/main/assets"
+          cp -R "$SRC_DATA" "$STAGE/espeak-ng-data"
+          ( cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip" espeak-ng-data )
+          ls -lh "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip"
 
       - name: Download ONNX Runtime Android (static)
         run: |
