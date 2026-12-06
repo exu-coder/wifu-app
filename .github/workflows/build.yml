@@ -137,62 +137,6 @@ jobs:
             -o android/app/src/main/assets/models/ggml-tiny-q5_1.bin \
             'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin'
 
-      - name: Prepare espeak-ng data
-        run: |
-          set -euxo pipefail
-
-          cargo fetch --manifest-path \
-            "$GITHUB_WORKSPACE/server/Cargo.toml"
-
-          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
-
-          ESPEAK_DIR="$(
-            find "$CARGO_HOME_DIR/registry/src" \
-              -type d \
-              -name 'espeak-rs-sys-*' \
-              2>/dev/null |
-            sort |
-            tail -n1
-          )"
-
-          echo "espeak-rs-sys directory: $ESPEAK_DIR"
-
-          if [ -z "$ESPEAK_DIR" ]; then
-            echo "espeak-rs-sys package not found in $CARGO_HOME_DIR"
-            find "$CARGO_HOME_DIR" -type f -o -type d 2>/dev/null |
-              grep 'espeak-rs-sys' ||
-              true
-            exit 1
-          fi
-
-          SRC_DATA="$ESPEAK_DIR/espeak-ng/espeak-ng-data"
-
-          if [ ! -d "$SRC_DATA" ]; then
-            echo "Missing espeak-ng data: $SRC_DATA"
-            find "$ESPEAK_DIR" -maxdepth 3 -type d |
-              sort |
-              head -100
-            exit 1
-          fi
-
-          rm -rf /tmp/wifu-espeak
-          mkdir -p \
-            /tmp/wifu-espeak/stage \
-            "$GITHUB_WORKSPACE/android/app/src/main/assets"
-
-          cp -R "$SRC_DATA" \
-            /tmp/wifu-espeak/stage/espeak-ng-data
-
-          (
-            cd /tmp/wifu-espeak/stage
-            zip -qr \
-              "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip" \
-              espeak-ng-data
-          )
-
-          ls -lh \
-            "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip"
-
       - name: Download ONNX Runtime Android (static)
         run: |
           set -euxo pipefail
@@ -283,6 +227,72 @@ jobs:
             --platform 26 \
             -o ../android/app/src/main/jniLibs \
             build --release
+
+      - name: Package compiled eSpeak NG voice data
+        run: |
+          set -euxo pipefail
+
+          # eSpeak's CMake build generates the runtime phoneme tables under
+          # the espeak-rs-sys build output. The source tree only contains
+          # language/voice definitions and is NOT a runnable data directory.
+          TARGET_DIR="$GITHUB_WORKSPACE/server/target"
+          ESPEAK_DATA="$(find "$TARGET_DIR" \
+            -type d \
+            -path '*/build/espeak-rs-sys-*/out/share/espeak-ng-data' \
+            -print | sort | tail -n1)"
+
+          if [ -z "$ESPEAK_DATA" ]; then
+            echo "Compiled espeak-ng-data was not produced by espeak-rs-sys."
+            find "$TARGET_DIR" -type d -path '*espeak-rs-sys*' -print | head -100 || true
+            exit 1
+          fi
+
+          echo "Using compiled voice data: $ESPEAK_DATA"
+          for required in phontab phondata phonindex; do
+            if [ ! -s "$ESPEAK_DATA/$required" ]; then
+              echo "Required compiled eSpeak data file is missing: $required"
+              find "$ESPEAK_DATA" -maxdepth 2 -type f -print | sort | head -100
+              exit 1
+            fi
+          done
+          test -d "$ESPEAK_DATA/lang"
+          test -d "$ESPEAK_DATA/voices"
+
+          STAGE="/tmp/wifu-espeak/stage"
+          rm -rf /tmp/wifu-espeak
+          mkdir -p "$STAGE" "$GITHUB_WORKSPACE/android/app/src/main/assets"
+          cp -a "$ESPEAK_DATA" "$STAGE/espeak-ng-data"
+
+          OUTPUT="$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip"
+          rm -f "$OUTPUT"
+          (
+            cd "$STAGE"
+            zip -qr "$OUTPUT" espeak-ng-data
+          )
+
+          python3 - "$OUTPUT" <<'PY'
+          import sys
+          import zipfile
+
+          archive_path = sys.argv[1]
+          required = {
+              "espeak-ng-data/phontab",
+              "espeak-ng-data/phondata",
+              "espeak-ng-data/phonindex",
+          }
+          with zipfile.ZipFile(archive_path) as archive:
+              names = set(archive.namelist())
+              missing = required - names
+              if missing:
+                  raise SystemExit(f"Voice archive is incomplete: {sorted(missing)}")
+              for name in required:
+                  info = archive.getinfo(name)
+                  if info.file_size <= 0:
+                      raise SystemExit(f"Voice archive entry is empty: {name}")
+              print(f"Validated {len(names)} entries in {archive_path}")
+          PY
+
+          ls -lh "$OUTPUT"
 
       - name: Copy libc++_shared.so
         run: |
