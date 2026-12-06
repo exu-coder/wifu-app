@@ -391,8 +391,15 @@ jobs:
           print(f"Verified APK runtime assets: {apk_path}")
           PY
 
+      - name: Rename release APK
+        run: |
+          set -euxo pipefail
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          cp "$APK" "android/app/build/outputs/apk/release/Wifu-Serif-Bold.apk"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wifu-release-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          name: Wifu-Serif-Bold-apk
+          path: android/app/build/outputs/apk/release/Wifu-Serif-Bold.apk
