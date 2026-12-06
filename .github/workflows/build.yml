@@ -1,0 +1,201 @@
+name: Build Wifu APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android packages
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          yes | sdkmanager --licenses || true
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libclang-dev pkg-config
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.88.0"
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk@3.5.4 --locked
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Decode bundled assets
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY'
+          import base64, pathlib
+          root = pathlib.Path('.')
+          mapping = {
+              'assets/background.webp.b64': 'server/web/background.webp',
+              'assets/avatar.webp.b64': 'server/web/avatar.webp',
+              'assets/icon.png.b64': 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
+          }
+          for src, dst in mapping.items():
+              p = root / src
+              out = root / dst
+              out.parent.mkdir(parents=True, exist_ok=True)
+              out.write_bytes(base64.b64decode(p.read_text().strip()))
+              print(out, out.stat().st_size)
+          PY
+
+      - name: Download voice models
+        run: |
+          set -euxo pipefail
+          mkdir -p android/app/src/main/assets/models
+          curl -fL --retry 4 --retry-delay 5 -o android/app/src/main/assets/models/amy.onnx \
+            'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx'
+          curl -fL --retry 4 --retry-delay 5 -o android/app/src/main/assets/models/amy.onnx.json \
+            'https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json'
+          curl -fL --retry 4 --retry-delay 5 -o android/app/src/main/assets/models/ggml-tiny-q5_1.bin \
+            'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin'
+          ls -lh android/app/src/main/assets/models
+
+      - name: Prepare espeak-ng data
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/wifu-espeak
+          cd server
+          cargo fetch
+          ESPEAK_DIR=$(find "$HOME/.cargo/registry/src" -maxdepth 2 -type d -name 'espeak-rs-sys-*' | sort | tail -n 1)
+          echo "ESPEAK_DIR=$ESPEAK_DIR"
+          test -d "$ESPEAK_DIR/espeak-ng/espeak-ng-data"
+          mkdir -p /tmp/wifu-espeak/stage
+          cp -R "$ESPEAK_DIR/espeak-ng/espeak-ng-data" /tmp/wifu-espeak/stage/espeak-ng-data
+          cd /tmp/wifu-espeak/stage
+          zip -qr "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip" espeak-ng-data
+          ls -lh "$GITHUB_WORKSPACE/android/app/src/main/assets/espeak-ng-data.zip"
+
+      - name: Download ONNX Runtime Android (static)
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/ort/lib
+          curl -fL --retry 4 --retry-delay 5 -o /tmp/ort/ort.tar.lzma2 \
+            'https://cdn.pyke.io/0/pyke:ort-rs/ms@1.24.2/aarch64-linux-android.tar.lzma2'
+          python3 - <<'PY'
+          import lzma, tarfile, io, pathlib
+          data = pathlib.Path('/tmp/ort/ort.tar.lzma2').read_bytes()
+          d = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 26}])
+          out = d.decompress(data)
+          t = tarfile.open(fileobj=io.BytesIO(out))
+          for m in t.getmembers():
+              if m.name.endswith('libonnxruntime.a'):
+                  with open('/tmp/ort/lib/libonnxruntime.a', 'wb') as f:
+                      f.write(t.extractfile(m).read())
+                  print('extracted', m.name, m.size)
+          PY
+          test -f /tmp/ort/lib/libonnxruntime.a
+          ls -lh /tmp/ort/lib
+
+      - name: Build Rust backend (Android arm64)
+        working-directory: server
+        env:
+          ORT_LIB_LOCATION: /tmp/ort/lib
+          CMAKE_BUILD_PARALLEL_LEVEL: "4"
+        run: |
+          set -euxo pipefail
+          NDK="$ANDROID_NDK_HOME"
+          TOOLCHAIN="$NDK/build/cmake/android.toolchain.cmake"
+          test -f "$TOOLCHAIN"
+          # cmake-rs reads CMAKE_TOOLCHAIN_FILE from the environment.
+          export CMAKE_TOOLCHAIN_FILE="$TOOLCHAIN"
+          export ANDROID_ABI=arm64-v8a
+          export ANDROID_PLATFORM=android-26
+          export ANDROID_NDK="$NDK"
+          SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$SYSROOT -I$SYSROOT/usr/include -I$SYSROOT/usr/include/aarch64-linux-android"
+          export CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo ndk -t arm64-v8a -p 26 -o ../android/app/src/main/jniLibs build --release
+
+      - name: Copy libc++_shared.so
+        run: |
+          set -euxo pipefail
+          NDK="$ANDROID_NDK_HOME"
+          SRC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+          if [ ! -f "$SRC" ]; then
+            SRC=$(find "$NDK" -name 'libc++_shared.so' | grep 'aarch64-linux-android' | head -n 1)
+          fi
+          test -f "$SRC"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp "$SRC" android/app/src/main/jniLibs/arm64-v8a/
+          ls -lh android/app/src/main/jniLibs/arm64-v8a
+
+      - name: Decode signing keystore
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib
+          p = pathlib.Path('android/keystore.b64')
+          out = pathlib.Path('android/wifu-release.jks')
+          out.write_bytes(base64.b64decode(p.read_text().strip()))
+          print(out, out.stat().st_size)
+          PY
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          WIFU_KEYSTORE: ${{ github.workspace }}/android/wifu-release.jks
+          WIFU_STORE_PASSWORD: wifu-pass
+          WIFU_KEY_ALIAS: wifu
+          WIFU_KEY_PASSWORD: wifu-pass
+        run: |
+          set -euxo pipefail
+          gradle --no-daemon :app:assembleRelease
+          ls -lh app/build/outputs/apk/release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wifu-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
+
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Wifu latest build
+          prerelease: true
+          make_latest: true
+          files: android/app/build/outputs/apk/release/*.apk
+          body: |
+            Automated Wifu Android build.
+
+            - Package: `com.wifu.app`
+            - Backend: Rust local server + WebView UI
+            - Voice: bundled Amy (Piper) + Whisper tiny
+            - Install: sideload the APK (enable unknown-app installs for your file manager/browser)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
