@@ -40,7 +40,7 @@ import java.util.zip.ZipInputStream;
 
 public class MainActivity extends Activity {
     private static final String TAG = "Wifu";
-    private static final String ASSET_VERSION = "1";
+    private static final String ASSET_VERSION = "2";
     private static final int REQ_MIC = 1001;
     private static final String[] MODEL_ASSETS = {
             "models/amy.onnx",
@@ -157,7 +157,10 @@ public class MainActivity extends Activity {
             try {
                 File files = getFilesDir();
                 File marker = new File(files, ".wifu-assets-" + ASSET_VERSION);
-                if (!marker.isFile()) {
+                if (!marker.isFile() || !assetsReady(files)) {
+                    if (marker.exists() && !marker.delete()) {
+                        throw new IOException("Could not reset incomplete voice data.");
+                    }
                     prepareAssets(files);
                     writeMarker(marker);
                 }
@@ -183,6 +186,26 @@ public class MainActivity extends Activity {
                 main.post(() -> showError(text));
             }
         });
+    }
+
+    private boolean assetsReady(File files) {
+        for (String name : MODEL_ASSETS) {
+            File model = new File(files, name);
+            if (!model.isFile() || model.length() <= 0) {
+                return false;
+            }
+        }
+
+        File data = new File(files, "espeak-ng-data");
+        String[] required = {"phontab", "phondata", "phonindex"};
+        for (String name : required) {
+            File file = new File(data, name);
+            if (!file.isFile() || file.length() <= 0) {
+                return false;
+            }
+        }
+        return new File(data, "lang").isDirectory()
+                && new File(data, "voices").isDirectory();
     }
 
     private void prepareAssets(File files) throws IOException {
@@ -218,12 +241,21 @@ public class MainActivity extends Activity {
         publishProgress(100, "Starting…");
 
         for (String name : MODEL_ASSETS) {
-            if (!new File(files, name).isFile()) {
-                throw new IOException("A voice file is missing after setup.");
+            File model = new File(files, name);
+            if (!model.isFile() || model.length() <= 0) {
+                throw new IOException("A voice model is missing or empty: " + name);
             }
         }
-        if (!new File(files, "espeak-ng-data/phontab").isFile()) {
-            throw new IOException("The voice data is incomplete.");
+        File data = new File(files, "espeak-ng-data");
+        for (String name : new String[]{"phontab", "phondata", "phonindex"}) {
+            File file = new File(data, name);
+            if (!file.isFile() || file.length() <= 0) {
+                throw new IOException("Compiled voice data is missing: " + name);
+            }
+        }
+        if (!new File(data, "lang").isDirectory()
+                || !new File(data, "voices").isDirectory()) {
+            throw new IOException("The language and voice definitions are incomplete.");
         }
     }
 
