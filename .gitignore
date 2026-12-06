@@ -1,0 +1,25 @@
+# Rust
+/server/target/
+
+# Android/Gradle
+/android/.gradle/
+/android/local.properties
+/android/**/build/
+/android/.idea/
+/android/*.iml
+/android/app/*.iml
+/android/wifu-release.jks
+
+# OS/editor
+.DS_Store
+*.swp
+*.swo
+*.log
+
+# Generated at build time
+/server/web/background.webp
+/server/web/avatar.webp
+/android/app/src/main/res/mipmap-*/ic_launcher.png
+/android/app/src/main/assets/models/
+/android/app/src/main/assets/espeak-ng-data.zip
+/android/app/src/main/jniLibs/
