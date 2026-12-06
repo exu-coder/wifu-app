@@ -66,6 +66,18 @@ pub fn handle(body: &[u8]) -> Result<String, (u16, String)> {
         "messages": messages,
         "max_tokens": 800
     });
+    if model == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free" {
+        // This model enables extended thinking by default. Wifu's "off"
+        // setting must explicitly disable it or the model can spend a long
+        // time reasoning before producing any user-visible answer.
+        let thinking_enabled = !matches!(
+            request.reasoning.trim().to_ascii_lowercase().as_str(),
+            "" | "off" | "false"
+        );
+        payload["chat_template_kwargs"] = json!({
+            "enable_thinking": thinking_enabled
+        });
+    }
     if let Some(effort) = reasoning_effort(&request.reasoning) {
         payload["reasoning"] = json!({ "effort": effort });
     }
