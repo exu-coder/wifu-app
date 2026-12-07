@@ -48,6 +48,12 @@ pub fn handle(body: &[u8]) -> Result<String, (u16, String)> {
     if !request.system.trim().is_empty() {
         messages.push(json!({ "role": "system", "content": request.system }));
     }
+    // Keep everyday companion chat short even when a saved custom persona
+    // contains verbose response instructions.
+    messages.push(json!({
+        "role": "system",
+        "content": "Response style: be natural, warm, and concise. For greetings or simple messages, reply with one short sentence (ideally under 12 words). For normal conversation, use at most 1-2 short sentences. Do not write a paragraph, list, explanation, or repeat the user's words unless they explicitly ask for detail. In voice conversations, keep replies easy to say aloud."
+    }));
     for message in &request.messages {
         if message.role != "user" && message.role != "assistant" {
             return Err((400, "invalid message role".to_string()));
@@ -64,8 +70,17 @@ pub fn handle(body: &[u8]) -> Result<String, (u16, String)> {
     let mut payload = json!({
         "model": model,
         "messages": messages,
-        "max_tokens": 800
+        "max_tokens": 160
     });
+    if model == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free" {
+        let thinking_enabled = !matches!(
+            request.reasoning.trim().to_ascii_lowercase().as_str(),
+            "" | "off" | "false"
+        );
+        payload["chat_template_kwargs"] = json!({
+            "enable_thinking": thinking_enabled
+        });
+    }
     if let Some(effort) = reasoning_effort(&request.reasoning) {
         payload["reasoning"] = json!({ "effort": effort });
     }
