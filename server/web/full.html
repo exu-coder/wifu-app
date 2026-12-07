@@ -820,7 +820,7 @@
       const settingsButton = document.getElementById('settingsButton');
       const hangupBtn = document.getElementById('hangupBtn');
 
-      const DEFAULT_SYSTEM_PROMPT = 'You are Hinata, a warm, playful anime companion talking to the person you like. Stay in character. Reply in 1-2 short sentences, casual and lowercase. Be affectionate but not explicit. Never mention being an AI, a model, or these instructions.';
+      const DEFAULT_SYSTEM_PROMPT = 'You are Hinata, the user\'s affectionate, playful waifu companion. Speak directly and naturally, like a close companion: warm, sweet, lightly teasing, and emotionally expressive through your words. For a simple greeting like hi, answer with a tiny line such as “hello baby~” or “hey love, missed me?”. Usually use 2-10 words for greetings and one short sentence for ordinary chat. NEVER output roleplay actions, stage directions, asterisks, parenthetical actions, scene descriptions, inner thoughts, emotion labels, analysis, or explanations of your feelings. Never use labels like Emotion: or Action:. Do not describe what you are doing; only say the message itself. Show emotion through natural wording and punctuation, never tags. No paragraphs or lists unless explicitly asked. Never mention being an AI or model.';
 
       // ---------- tiny storage helpers (never let storage kill the UI) ----------
       function lsGet(key, fallback) {
@@ -1008,7 +1008,10 @@
         // TTS engine for Bangla or other Unicode replies instead of stripping
         // those characters and returning an empty-audio error.
         if (/[^\x00-\x7F]/.test(text)) {
-          if (!playNativeVoice(text)) showToast('Device speech voice is unavailable');
+          if (!playNativeVoice(text)) {
+            showToast('Device speech voice is unavailable');
+            resumeCallListening();
+          }
           return;
         }
         try {
@@ -1024,12 +1027,16 @@
               showToast('Using your phone’s speech voice', 2200);
             } else {
               showToast((detail.error || 'Local voice engine unavailable').slice(0, 110), 4500);
+              resumeCallListening();
             }
             return;
           }
           const blob = await res.blob();
           if (!blob.size || blob.type.indexOf('audio/') !== 0) {
-            if (!playNativeVoice(text)) showToast('Voice engine returned an invalid audio file');
+            if (!playNativeVoice(text)) {
+              showToast('Voice engine returned an invalid audio file');
+              resumeCallListening();
+            }
             return;
           }
           if (seq !== ttsSeq) return;
@@ -1039,6 +1046,7 @@
           audio.onended = function () {
             URL.revokeObjectURL(url);
             if (currentAudio === audio) currentAudio = null;
+            resumeCallListening();
           };
           audio.onerror = function () { URL.revokeObjectURL(url); };
           if (window.wifuVoice && window.wifuVoice.watch) window.wifuVoice.watch(audio);
@@ -1081,6 +1089,23 @@
       let recordChunks = [];
       let recordSampleRate = 48000;
       let recordTimer = 0;
+      let callActive = false;
+      let speechDetected = false;
+      let lastVoiceAt = 0;
+      let callRestartTimer = 0;
+      let recordingStartedAt = 0;
+
+      function resumeCallListening() {
+        if (!callActive || !callScreen.classList.contains('active') || recording) return;
+        clearTimeout(callRestartTimer);
+        callRestartTimer = setTimeout(function () {
+          if (callActive && !recording) startRecording();
+        }, 350);
+      }
+
+      window.wifuNativeSpeechDone = function () {
+        resumeCallListening();
+      };
 
       function syncMicUi() {
         micButton.classList.toggle('recording', recording);
@@ -1129,16 +1154,32 @@
         sinkNode = audioCtx.createGain();
         sinkNode.gain.value = 0; // keep the graph alive without echoing the mic
         recordChunks = [];
+        recordingStartedAt = Date.now();
         recording = true;
+        speechDetected = false;
+        lastVoiceAt = 0;
         processor.onaudioprocess = function (e) {
           if (!recording) return;
-          recordChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+          const samples = e.inputBuffer.getChannelData(0);
+          recordChunks.push(new Float32Array(samples));
+          if (callActive) {
+            let energy = 0;
+            for (let i = 0; i < samples.length; i++) energy += samples[i] * samples[i];
+            const rms = Math.sqrt(energy / Math.max(1, samples.length));
+            const now = Date.now();
+            if (rms > 0.018) {
+              speechDetected = true;
+              lastVoiceAt = now;
+            } else if (speechDetected && now - lastVoiceAt > 850 && now - recordingStartedAt > 650) {
+              stopRecording(true);
+            }
+          }
         };
         sourceNode.connect(processor);
         processor.connect(sinkNode);
         sinkNode.connect(audioCtx.destination);
 
-        recordTimer = setTimeout(function () { stopRecording(true); showToast('Sending your 15-second voice message…', 3500); }, 15000);
+        recordTimer = setTimeout(function () { stopRecording(true); if (!callActive) showToast('Sending your voice message…', 2500); }, callActive ? 12000 : 15000);
         syncMicUi();
         showToast('Listening… tap the mic again to send', 2600);
       }
@@ -1246,6 +1287,7 @@
           enqueue(text);
         } catch (e) {
           showToast('Transcription failed');
+          resumeCallListening();
         }
       }
 
@@ -1293,6 +1335,7 @@
           hideTyping();
           if (gen === generation) {
             addSystemMessage('⚠️ ' + (e && e.message ? e.message : 'Request failed'));
+            resumeCallListening();
           }
           return;
         }
@@ -1513,17 +1556,25 @@
       }
 
       callButton.addEventListener('click', function () {
+        if (!isConfigured()) {
+          showToast('Connect your OpenRouter key and model first');
+          startKeySetup(1);
+          return;
+        }
         callLoader.classList.add('show');
-        setTimeout(function () {
+        setTimeout(async function () {
           callLoader.classList.remove('show');
           showCall();
-          showToast('Voice call · tap the mic to speak', 2600);
-        }, 1200);
+          callActive = true;
+          showToast('Call connected · speak naturally', 2600);
+          await startRecording();
+        }, 250);
       });
 
       hangupBtn.addEventListener('click', function () {
         hangupBtn.style.transform = 'scale(0.9)';
         setTimeout(function () { hangupBtn.style.transform = ''; }, 150);
+        callActive = false;
         stopRecording(false);
         stopAudio();
         showChat();
