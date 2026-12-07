@@ -948,11 +948,13 @@
       async function requestChat() {
         const messages = history
           .filter(function (m) { return m.role === 'user' || m.role === 'assistant'; })
-          .slice(-24)
-          .map(function (m) { return { role: m.role, content: m.content }; });
+          .slice(-12)
+          .map(function (m) {
+            return { role: m.role, content: String(m.content || '').slice(-1200) };
+          });
 
         const controller = new AbortController();
-        const timer = setTimeout(function () { controller.abort(); }, 330000);
+        const timer = setTimeout(function () { controller.abort(); }, 90000);
         let res;
         try {
           res = await api('/api/chat', {
@@ -969,7 +971,7 @@
           });
         } catch (error) {
           if (error && error.name === 'AbortError') {
-            throw new Error('The model did not finish within 5 minutes. Try again or choose a faster model.');
+            throw new Error('No reply after 90 seconds. The selected provider may be slow or unavailable.');
           }
           throw error;
         } finally {
@@ -998,8 +1000,17 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text: text })
           });
-          if (!res.ok) { showToast('Voice is unavailable'); return; }
+          if (!res.ok) {
+            let detail = {};
+            try { detail = await res.json(); } catch (e) { /* ignore */ }
+            showToast((detail.error || 'Local voice engine unavailable').slice(0, 110), 4500);
+            return;
+          }
           const blob = await res.blob();
+          if (!blob.size || blob.type.indexOf('audio/') !== 0) {
+            showToast('Voice engine returned an invalid audio file');
+            return;
+          }
           if (seq !== ttsSeq) return;
           const url = URL.createObjectURL(blob);
           const audio = new Audio(url);
@@ -1016,7 +1027,7 @@
             showToast('Tap the screen to allow audio');
           }
         } catch (e) {
-          showToast('Voice is unavailable');
+          showToast('Voice playback failed: ' + String(e && e.message || e).slice(0, 70), 4500);
         }
       }
 
@@ -1099,7 +1110,7 @@
         processor.connect(sinkNode);
         sinkNode.connect(audioCtx.destination);
 
-        recordTimer = setTimeout(function () { stopRecording(true); }, 30000);
+        recordTimer = setTimeout(function () { stopRecording(true); showToast('Sending your 15-second voice message…', 3500); }, 15000);
         syncMicUi();
         showToast('Listening… tap the mic again to send', 2600);
       }
