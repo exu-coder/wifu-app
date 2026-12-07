@@ -115,6 +115,14 @@ public class MainActivity extends Activity {
             pendingTtsText = text;
             return;
         }
+        Locale speechLocale = text.matches("(?s).*[\\u0980-\\u09FF].*")
+                ? Locale.forLanguageTag("bn-BD")
+                : Locale.getDefault();
+        int language = systemTts.setLanguage(speechLocale);
+        if (language == TextToSpeech.LANG_MISSING_DATA
+                || language == TextToSpeech.LANG_NOT_SUPPORTED) {
+            systemTts.setLanguage(Locale.US);
+        }
         int result = systemTts.speak(
                 text,
                 TextToSpeech.QUEUE_FLUSH,
