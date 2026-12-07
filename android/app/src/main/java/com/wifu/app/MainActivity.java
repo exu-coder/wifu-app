@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.tts.TextToSpeech;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
@@ -22,6 +23,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -61,6 +63,9 @@ public class MainActivity extends Activity {
     private boolean pageLoaded;
     private boolean splashHidden;
     private static String processToken;
+    private TextToSpeech systemTts;
+    private boolean systemTtsReady;
+    private String pendingTtsText;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -80,12 +85,69 @@ public class MainActivity extends Activity {
         splashStatus = findViewById(R.id.splashStatus);
         splashProgress = findViewById(R.id.splashProgress);
 
+        initializeSystemTts();
         configureWebView();
         prepareAndStart();
     }
 
+    private void initializeSystemTts() {
+        systemTts = new TextToSpeech(this, status -> {
+            if (status != TextToSpeech.SUCCESS || systemTts == null) {
+                Log.w(TAG, "Android system TTS is unavailable");
+                return;
+            }
+            int language = systemTts.setLanguage(Locale.getDefault());
+            if (language == TextToSpeech.LANG_MISSING_DATA
+                    || language == TextToSpeech.LANG_NOT_SUPPORTED) {
+                systemTts.setLanguage(Locale.US);
+            }
+            systemTtsReady = true;
+            if (pendingTtsText != null) {
+                String pending = pendingTtsText;
+                pendingTtsText = null;
+                speakWithSystemTts(pending);
+            }
+        });
+    }
+
+    private void speakWithSystemTts(String text) {
+        if (systemTts == null || !systemTtsReady) {
+            pendingTtsText = text;
+            return;
+        }
+        int result = systemTts.speak(
+                text,
+                TextToSpeech.QUEUE_FLUSH,
+                null,
+                "wifu-" + System.currentTimeMillis()
+        );
+        if (result == TextToSpeech.ERROR) {
+            Log.w(TAG, "Android system TTS failed to speak");
+        }
+    }
+
+    private final class NativeVoice {
+        @JavascriptInterface
+        public void speak(String text) {
+            if (text == null || text.trim().isEmpty() || text.length() > 1500) {
+                return;
+            }
+            main.post(() -> speakWithSystemTts(text));
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            main.post(() -> {
+                if (systemTts != null) {
+                    systemTts.stop();
+                }
+            });
+        }
+    }
+
     private void configureWebView() {
         webView.setBackgroundColor(Color.parseColor("#0a0a12"));
+        webView.addJavascriptInterface(new NativeVoice(), "WifuNativeVoice");
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -489,6 +551,11 @@ public class MainActivity extends Activity {
             webView = null;
         }
         worker.shutdownNow();
+        if (systemTts != null) {
+            systemTts.stop();
+            systemTts.shutdown();
+            systemTts = null;
+        }
         super.onDestroy();
     }
 
