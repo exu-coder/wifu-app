@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowManager;
@@ -101,6 +102,27 @@ public class MainActivity extends Activity {
                     || language == TextToSpeech.LANG_NOT_SUPPORTED) {
                 systemTts.setLanguage(Locale.US);
             }
+            systemTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String utteranceId) { }
+
+                @Override
+                public void onDone(String utteranceId) {
+                    runOnUiThread(() -> {
+                        if (webView != null) {
+                            webView.evaluateJavascript(
+                                    "window.wifuNativeSpeechDone && window.wifuNativeSpeechDone()",
+                                    null
+                            );
+                        }
+                    });
+                }
+
+                @Override
+                public void onError(String utteranceId) {
+                    onDone(utteranceId);
+                }
+            });
             systemTtsReady = true;
             if (pendingTtsText != null) {
                 String pending = pendingTtsText;
