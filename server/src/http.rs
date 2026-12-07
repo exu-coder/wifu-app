@@ -49,6 +49,26 @@ pub fn start(
 
     let state = Arc::new(State { dir, token, html });
 
+    // Load both local voice engines off the UI request path. This removes
+    // the multi-second model initialization delay from the first voice turn.
+    #[cfg(feature = "voice")]
+    {
+        let voice_dir = state.dir.clone();
+        if let Err(err) = thread::Builder::new()
+            .name("wifu-voice-warmup".into())
+            .spawn(move || {
+                if let Err(error) = stt::warmup(&voice_dir) {
+                    log::warn!("speech recognition warmup failed: {error}");
+                }
+                if let Err(error) = tts::warmup(&voice_dir) {
+                    log::warn!("speech synthesis warmup failed: {error}");
+                }
+            })
+        {
+            log::warn!("could not start voice warmup: {err}");
+        }
+    }
+
     thread::Builder::new()
         .name("wifu-http".into())
         .spawn(move || {
