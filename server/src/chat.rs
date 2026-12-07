@@ -86,9 +86,9 @@ pub fn handle(body: &[u8]) -> Result<String, (u16, String)> {
     }
 
     let agent = ureq::AgentBuilder::new()
-         .timeout_connect(Duration::from_secs(12))
-        // Free reasoning models can spend several minutes in provider queues
-        // before returning a single non-streaming JSON response.
+        .timeout_connect(Duration::from_secs(12))
+        // Fail fast on unavailable providers rather than leaving voice/chat
+        // sessions waiting indefinitely for a non-streaming response.
         .timeout_read(Duration::from_secs(90))
         .timeout_write(Duration::from_secs(15))
         .build();
