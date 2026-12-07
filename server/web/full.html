@@ -1615,6 +1615,8 @@
       window.wifuBack = function () {
         if (setupStep > 0) { cancelSetup(); return true; }
         if (callScreen.classList.contains('active')) {
+          callActive = false;
+          clearTimeout(callRestartTimer);
           stopRecording(false);
           stopAudio();
           showChat();
