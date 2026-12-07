@@ -991,9 +991,26 @@
       let outputMuted = false;
       let ttsSeq = 0;
 
+      function playNativeVoice(text) {
+        if (!window.WifuNativeVoice || typeof window.WifuNativeVoice.speak !== 'function') return false;
+        try {
+          window.WifuNativeVoice.speak(String(text || '').slice(0, 1500));
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+
       async function playTts(text) {
         if (outputMuted) return;
         const seq = ++ttsSeq;
+        // Piper's bundled Amy voice is English-only. Use Android's installed
+        // TTS engine for Bangla or other Unicode replies instead of stripping
+        // those characters and returning an empty-audio error.
+        if (/[^\x00-\x7F]/.test(text)) {
+          if (!playNativeVoice(text)) showToast('Device speech voice is unavailable');
+          return;
+        }
         try {
           const res = await api('/api/tts', {
             method: 'POST',
@@ -1003,12 +1020,16 @@
           if (!res.ok) {
             let detail = {};
             try { detail = await res.json(); } catch (e) { /* ignore */ }
-            showToast((detail.error || 'Local voice engine unavailable').slice(0, 110), 4500);
+            if (playNativeVoice(text)) {
+              showToast('Using your phone’s speech voice', 2200);
+            } else {
+              showToast((detail.error || 'Local voice engine unavailable').slice(0, 110), 4500);
+            }
             return;
           }
           const blob = await res.blob();
           if (!blob.size || blob.type.indexOf('audio/') !== 0) {
-            showToast('Voice engine returned an invalid audio file');
+            if (!playNativeVoice(text)) showToast('Voice engine returned an invalid audio file');
             return;
           }
           if (seq !== ttsSeq) return;
@@ -1027,11 +1048,18 @@
             showToast('Tap the screen to allow audio');
           }
         } catch (e) {
-          showToast('Voice playback failed: ' + String(e && e.message || e).slice(0, 70), 4500);
+          if (!playNativeVoice(text)) {
+            showToast('Voice playback failed: ' + String(e && e.message || e).slice(0, 70), 4500);
+          } else {
+            showToast('Using your phone’s speech voice', 2200);
+          }
         }
       }
 
       function stopAudio() {
+        if (window.WifuNativeVoice && window.WifuNativeVoice.stop) {
+          try { window.WifuNativeVoice.stop(); } catch (e) { /* ignore */ }
+        }
         ttsSeq++;
         if (currentAudio) {
           try { currentAudio.pause(); } catch (e) { /* ignore */ }
