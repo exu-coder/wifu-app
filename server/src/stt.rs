@@ -8,6 +8,25 @@ use crate::wav;
 
 static CONTEXT: Lazy<Mutex<Option<WhisperContext>>> = Lazy::new(|| Mutex::new(None));
 
+/// Load Whisper in the background during app startup so the first voice turn
+/// does not pay the model initialization cost.
+pub fn warmup(dir: &Path) -> Result<(), String> {
+    let model = dir.join("models").join("ggml-tiny-q5_1.bin");
+    if !model.is_file() {
+        return Err("the speech recognition model is missing".to_string());
+    }
+    let mut guard = CONTEXT.lock().map_err(|_| "speech recognition is busy")?;
+    if guard.is_none() {
+        let context = WhisperContext::new_with_params(&model, WhisperContextParameters::default())
+            .map_err(|err| {
+                log::error!("could not load the speech recognition model: {err}");
+                "the speech recognition model could not be loaded".to_string()
+            })?;
+        *guard = Some(context);
+    }
+    Ok(())
+}
+
 pub fn transcribe(dir: &Path, bytes: &[u8]) -> Result<String, String> {
     let samples = wav::decode_wav_16k_mono(bytes)?;
     if samples.len() < 3_200 {
@@ -41,7 +60,7 @@ pub fn transcribe(dir: &Path, bytes: &[u8]) -> Result<String, String> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
     params.set_n_threads(threads);
     params.set_translate(false);
-    params.set_language(Some("en"));
+    params.set_language(None); // auto-detect English, Bangla, and other supported languages
     params.set_no_context(true);
     params.set_no_timestamps(true);
     params.set_single_segment(true);
