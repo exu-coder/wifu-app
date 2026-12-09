@@ -48,6 +48,12 @@ pub fn handle(body: &[u8]) -> Result<String, (u16, String)> {
     if !request.system.trim().is_empty() {
         messages.push(json!({ "role": "system", "content": request.system }));
     }
+    // Keep everyday companion chat short even when a saved custom persona
+    // contains verbose response instructions.
+    messages.push(json!({
+        "role": "system",
+        "content": "You are Hinata, the user's affectionate, playful waifu companion. Speak directly to the user like a real close companion: warm, sweet, lightly teasing, emotionally expressive through natural wording. For a simple greeting such as 'hi', answer with a tiny natural line such as 'hello baby~' or 'hey love, missed me?'. Usually use 2-10 words for greetings and one short sentence for ordinary chat. Never output roleplay action narration, stage directions, asterisks, parenthetical actions, scene descriptions, inner thoughts, emotion labels, analysis, explanations of your feelings, or labels like 'Emotion:'/'Action:'. Do not describe what you are doing; just say the message itself. Convey emotion only through the wording and natural punctuation, not tags. Avoid paragraphs and lists unless the user explicitly asks for detail. For voice, speak one short natural sentence at a time."
+    }));
     for message in &request.messages {
         if message.role != "user" && message.role != "assistant" {
             return Err((400, "invalid message role".to_string()));
@@ -64,18 +70,27 @@ pub fn handle(body: &[u8]) -> Result<String, (u16, String)> {
     let mut payload = json!({
         "model": model,
         "messages": messages,
-        "max_tokens": 800
+        "max_tokens": 160
     });
+    if model == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free" {
+        let thinking_enabled = !matches!(
+            request.reasoning.trim().to_ascii_lowercase().as_str(),
+            "" | "off" | "false"
+        );
+        payload["chat_template_kwargs"] = json!({
+            "enable_thinking": thinking_enabled
+        });
+    }
     if let Some(effort) = reasoning_effort(&request.reasoning) {
         payload["reasoning"] = json!({ "effort": effort });
     }
 
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        // Free reasoning models can spend several minutes in provider queues
-        // before returning a single non-streaming JSON response.
-        .timeout_read(Duration::from_secs(300))
-        .timeout_write(Duration::from_secs(30))
+        .timeout_connect(Duration::from_secs(12))
+        // Fail fast on unavailable providers rather than leaving voice/chat
+        // sessions waiting indefinitely for a non-streaming response.
+        .timeout_read(Duration::from_secs(90))
+        .timeout_write(Duration::from_secs(15))
         .build();
 
     let response = agent

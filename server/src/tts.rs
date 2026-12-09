@@ -15,6 +15,25 @@ const MAX_CACHE_BYTES: usize = 12 * 1024 * 1024;
 const MAX_CACHE_ITEMS: usize = 48;
 const MAX_TEXT_CHARS: usize = 900;
 
+/// Initialize Piper in the background so first playback starts without
+/// loading the ONNX voice model on the first spoken reply.
+pub fn warmup(dir: &Path) -> Result<(), String> {
+    let model = dir.join("models").join("amy.onnx");
+    let config = dir.join("models").join("amy.onnx.json");
+    if !model.is_file() || !config.is_file() {
+        return Err("the bundled Piper voice model or its config is missing".to_string());
+    }
+    let mut guard = PIPER.lock().map_err(|_| "voice engine is busy")?;
+    if guard.is_none() {
+        let piper = Piper::new(&model, &config).map_err(|err| {
+            log::error!("could not load the voice model: {err}");
+            format!("Piper could not load the bundled voice model: {err}")
+        })?;
+        *guard = Some(piper);
+    }
+    Ok(())
+}
+
 struct Cache {
     entries: HashMap<u64, Vec<u8>>,
     order: VecDeque<u64>,
@@ -70,14 +89,14 @@ pub fn synthesize(dir: &Path, text: &str) -> Result<Vec<u8>, String> {
     let model = dir.join("models").join("amy.onnx");
     let config = dir.join("models").join("amy.onnx.json");
     if !model.exists() || !config.exists() {
-        return Err("the voice model is missing".to_string());
+        return Err("the bundled Piper voice model or its config is missing".to_string());
     }
 
     let mut guard = PIPER.lock().map_err(|_| "voice is busy")?;
     if guard.is_none() {
         let piper = Piper::new(&model, &config).map_err(|err| {
             log::error!("could not load the voice model: {err}");
-            "the voice model could not be loaded".to_string()
+            format!("Piper could not load the bundled voice model: {err}")
         })?;
         *guard = Some(piper);
     }
